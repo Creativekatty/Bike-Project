@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101514">
 <title>Velo Radar - Smart Bike</title>
+<!-- Leaflet: draws the real street map (OpenStreetMap data, no API key needed) -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
   :root {
     color-scheme: dark;
@@ -75,6 +77,10 @@
   .eyebrow { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; }
   .map-wrap { position: relative; height: clamp(310px, 42vw, 490px); min-height: 270px; overflow: hidden; background: var(--map); }
   .map-art { width: 100%; height: 100%; display: block; }
+  /* Real street map, under the speed / radar / bike overlays */
+  #liveMap { position: absolute; inset: 0; z-index: 0; background: var(--map); }
+  .map-overlay, .map-pill, .bike-position, .map-legend, .map-caption { z-index: 1; }
+  .map-caption a { color: inherit; }
   .map-art .water { fill: #1b323a; }
   .map-art .land { fill: #273639; }
   .map-art .block { fill: #2d3e40; stroke: #34494a; stroke-width: 1; }
@@ -261,6 +267,7 @@
           <span class="eyebrow" id="mapLocation">NC A&amp;T · GREENSBORO, NC</span>
         </div>
         <div class="map-wrap" id="mapWrap" aria-label="Route map with live radar targets">
+          <div id="liveMap"></div>
           <svg class="map-art" viewBox="0 0 900 470" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Schematic map of the route">
             <rect class="water" width="900" height="470"/>
             <path class="land" d="M0 94 174 70 284 96 365 60 497 82 618 35 900 64V470H0Z"/>
@@ -282,7 +289,7 @@
           <div class="map-pill signal"><i class="status-dot off"></i><span id="mapRadarLabel">RADAR STANDBY</span></div>
           <div class="bike-position" title="Your bike position">▲</div>
           <div class="map-legend"><span><i class="legend-dot bike"></i>You</span><span><i class="legend-dot"></i>Approaching</span></div>
-          <div class="map-caption">Map view · radar targets shown around your ride</div>
+          <div class="map-caption" id="mapCaption">Map view · radar targets shown around your ride</div>
         </div>
       </article>
 
@@ -410,6 +417,7 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const LOST_AFTER_MS = 2500;
 const KEEP_GONE_MS = 6000;
@@ -1204,6 +1212,57 @@ setInterval(() => {
 setInterval(renderPanel, 500);
 renderPanel();
 updateRideLabel();
+
+// ---------- Live street map (Leaflet + OpenStreetMap / CARTO dark tiles) ----------
+// Starts on NC A&T's campus, then follows the phone's GPS. The map slides under the
+// ▲ bike marker, so the rider always sits where the radar targets are drawn from.
+const MAP_START = [36.0764, -79.7739];  // NC A&T State University, Greensboro, NC
+const BIKE_MARKER_HEIGHT = 0.78;        // the ▲ sits 78% of the way down the map (see .bike-position)
+let liveMap = null;
+let gpsWarned = false;
+
+// Move the map so this spot lines up with the ▲ bike marker
+function centerMapOnRider(latLng) {
+  const size = liveMap.getSize();
+  const riderPoint = liveMap.project(latLng, liveMap.getZoom());
+  const mapCenter = riderPoint.subtract([0, (BIKE_MARKER_HEIGHT - 0.5) * size.y]);
+  liveMap.setView(liveMap.unproject(mapCenter, liveMap.getZoom()), liveMap.getZoom(), { animate: true });
+}
+
+function setupLiveMap() {
+  if (!window.L) return;  // map library didn't load (offline) - keep the drawn map
+  liveMap = L.map('liveMap', { zoomControl: false, attributionControl: false, dragging: false })
+    .setView(MAP_START, 17);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    subdomains: 'abcd',
+    maxZoom: 19,
+  }).addTo(liveMap);
+  document.querySelector('.map-art').style.display = 'none';  // real map replaces the drawing
+  // Map credits (required by OpenStreetMap and CARTO)
+  $('mapCaption').innerHTML = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>';
+  centerMapOnRider(L.latLng(MAP_START));
+
+  // Keep the map sized right when the layout changes (rider mode, rotating the phone)
+  new ResizeObserver(() => liveMap.invalidateSize()).observe($('mapWrap'));
+
+  // Follow the phone's GPS
+  if (!navigator.geolocation) return;
+  navigator.geolocation.watchPosition(position => {
+    const here = L.latLng(position.coords.latitude, position.coords.longitude);
+    centerMapOnRider(here);
+    // GPS speed is in meters per second; the app shows km/h (skip while the demo is running)
+    if (position.coords.speed !== null && !demoTimer) {
+      $('speedValue').textContent = String(Math.round(position.coords.speed * 3.6));
+    }
+  }, error => {
+    if (!gpsWarned) {
+      gpsWarned = true;
+      showToast('Location is off - the map stays on NC A&T. Allow location access to follow your ride.');
+    }
+  }, { enableHighAccuracy: true, maximumAge: 2000 });
+}
+
+setupLiveMap();
 </script>
 </body>
 </html>
