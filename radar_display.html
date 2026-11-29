@@ -79,6 +79,8 @@
   .map-art { width: 100%; height: 100%; display: block; }
   /* Real street map, under the speed / radar / bike overlays */
   #liveMap { position: absolute; inset: 0; z-index: 0; background: var(--map); }
+  /* OpenStreetMap tiles are light - flip them to a dark map that matches the app */
+  #liveMap .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
   .map-overlay, .map-pill, .bike-position, .map-legend, .map-caption { z-index: 1; }
   .map-caption a { color: inherit; }
   .map-art .water { fill: #1b323a; }
@@ -1213,7 +1215,7 @@ setInterval(renderPanel, 500);
 renderPanel();
 updateRideLabel();
 
-// ---------- Live street map (Leaflet + OpenStreetMap / CARTO dark tiles) ----------
+// ---------- Live street map (Leaflet + OpenStreetMap tiles, darkened with CSS) ----------
 // Starts on NC A&T's campus, then follows the phone's GPS. The map slides under the
 // ▲ bike marker, so the rider always sits where the radar targets are drawn from.
 const MAP_START = [36.0764, -79.7739];  // NC A&T State University, Greensboro, NC
@@ -1233,13 +1235,13 @@ function setupLiveMap() {
   if (!window.L) return;  // map library didn't load (offline) - keep the drawn map
   liveMap = L.map('liveMap', { zoomControl: false, attributionControl: false, dragging: false })
     .setView(MAP_START, 17);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    subdomains: 'abcd',
+  // OpenStreetMap's own tiles: free, no API key (CARTO's dark tiles now need a key)
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
   }).addTo(liveMap);
   document.querySelector('.map-art').style.display = 'none';  // real map replaces the drawing
   // Map credits (required by OpenStreetMap and CARTO)
-  $('mapCaption').innerHTML = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>';
+  $('mapCaption').innerHTML = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
   centerMapOnRider(L.latLng(MAP_START));
 
   // Keep the map sized right when the layout changes (rider mode, rotating the phone)
