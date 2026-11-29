@@ -441,6 +441,16 @@ let wasApproaching = false;
 let bikePort = null;
 let bikeReader = null;
 let bikePipePromise = null;
+// Bluetooth (BLE) connection to the bike - Finishline firmware, see src/app_link.cpp.
+// Uses the "Nordic UART" service: the bike sends text lines on TX and reads commands on RX.
+// iPhone: open this page in the Bluefy browser (Safari has no Web Bluetooth).
+const BIKE_UART_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const BIKE_UART_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';  // app -> bike
+const BIKE_UART_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';  // bike -> app
+let bikeBle = null;        // the RX characteristic we write commands to
+let bikeBleDevice = null;
+let bikeBleBuffer = '';
+const bikeBleDecoder = new TextDecoder();
 let bikeLightsReady = false;
 let frontLightsOn = false;
 let backLightsOn = false;
@@ -682,11 +692,11 @@ function playAlertSound() {
   if (!$('audibleToggle').checked) return;
   if ($('alertOutput').value === 'headphones') {
     playHeadphoneAlert();
-  } else if (bikePort && bikeLightsReady) {
+  } else if (bikeConnected() && bikeLightsReady) {
     sendBikeCommand('BIKE ALERT');
   } else if (!alertedBikeUnavailable) {
     alertedBikeUnavailable = true;
-    showToast(bikePort
+    showToast(bikeConnected()
       ? 'Bike controller did not respond. Upload the bike-controls firmware to enable its speaker.'
       : 'Connect the bike controller to play alerts through the bike speaker.');
   }
@@ -780,7 +790,79 @@ function handleBikeLine(line) {
   }
 }
 
+// Is the bike connected, over USB or Bluetooth?
+function bikeConnected() {
+  return Boolean(bikePort || bikeBle);
+}
+
+// Bluetooth sends small packets, so long text goes 20 bytes at a time
+async function writeBikeBluetooth(text) {
+  const bytes = new TextEncoder().encode(text);
+  for (let i = 0; i < bytes.length; i += 20) {
+    await bikeBle.writeValue(bytes.slice(i, i + 20));
+  }
+}
+
+// Text arriving over Bluetooth: split it into lines and handle each one
+function handleBikeBluetoothText(text) {
+  bikeBleBuffer += text;
+  let index;
+  while ((index = bikeBleBuffer.search(/\r?\n/)) >= 0) {
+    const bikeLine = bikeBleBuffer.slice(0, index).trim();
+    bikeBleBuffer = bikeBleBuffer.slice(bikeBleBuffer[index] === '\r' ? index + 2 : index + 1);
+    handleBikeLine(bikeLine);
+    if (!port) handleLine(bikeLine);  // the bike's radar targets come on this connection too
+  }
+}
+
+// Connect to the bike: Bluetooth when the browser has it (phone), otherwise USB (laptop)
+async function connectBike() {
+  if ('bluetooth' in navigator) return connectBikeBluetooth();
+  if ('serial' in navigator) return connectBikeSerial();
+  showToast('This browser can\'t reach the bike. iPhone: open this page in the Bluefy app. Laptop: use Chrome or Edge.');
+}
+
+async function connectBikeBluetooth() {
+  try {
+    bikeBleDevice = await navigator.bluetooth.requestDevice({ filters: [{ services: [BIKE_UART_SERVICE] }] });
+    bikeBleDevice.addEventListener('gattserverdisconnected', () => bikeCleanup());
+    const server = await bikeBleDevice.gatt.connect();
+    const service = await server.getPrimaryService(BIKE_UART_SERVICE);
+    const tx = await service.getCharacteristic(BIKE_UART_TX);
+    bikeBle = await service.getCharacteristic(BIKE_UART_RX);
+    tx.addEventListener('characteristicvaluechanged', event => {
+      handleBikeBluetoothText(bikeBleDecoder.decode(event.target.value, { stream: true }));
+    });
+    await tx.startNotifications();
+    alertedBikeUnavailable = false;
+    $('bikeConnect').textContent = 'Disconnect bike controller';
+    $('bikeSummary').textContent = 'Bike connected over Bluetooth. Waiting for light status…';
+    if (!port) updateConnection(true, 'Radar connected via bike (Bluetooth)');
+    bikeLightsReady = false;
+    updateBikeControls();
+    await sendBikeCommand('BIKE?');
+    bikeStatusTimer = setTimeout(() => {
+      if (bikeConnected() && !bikeLightsReady) {
+        $('bikeSummary').textContent = 'Connected, but no bike-controls firmware response. Upload the latest bike firmware; light controls are disabled.';
+      }
+    }, 2500);
+  } catch (error) {
+    if (error.name !== 'NotFoundError') showToast(`Could not connect over Bluetooth: ${error.message}`);
+    if (bikeBleDevice && bikeBleDevice.gatt.connected) bikeBleDevice.gatt.disconnect();
+    else bikeCleanup();
+  }
+}
+
 async function sendBikeCommand(command) {
+  if (bikeBle) {
+    try {
+      await writeBikeBluetooth(`${command}\n`);
+      return true;
+    } catch (error) {
+      showToast(`Could not send bike command: ${error.message}`);
+      return false;
+    }
+  }
   if (!bikePort || !bikePort.writable) return false;
   let writer;
   try {
@@ -795,7 +877,7 @@ async function sendBikeCommand(command) {
   }
 }
 
-async function connectBike() {
+async function connectBikeSerial() {
   if (!('serial' in navigator)) {
     showToast('Web Serial is unavailable here. Open this page in Chrome or Edge.');
     return;
@@ -806,6 +888,7 @@ async function connectBike() {
     alertedBikeUnavailable = false;
     $('bikeConnect').textContent = 'Disconnect bike controller';
     $('bikeSummary').textContent = 'Controller connected. Waiting for light status…';
+    if (!port) updateConnection(true, 'Radar connected via bike controller');
     bikeLightsReady = false;
     updateBikeControls();
     const decoder = new TextDecoderStream();
@@ -814,7 +897,7 @@ async function connectBike() {
     bikeReader = decoder.readable.getReader();
     await sendBikeCommand('BIKE?');
     bikeStatusTimer = setTimeout(() => {
-      if (bikePort && !bikeLightsReady) {
+      if (bikeConnected() && !bikeLightsReady) {
         $('bikeSummary').textContent = 'Connected, but no bike-controls firmware response. Upload the latest bike firmware; light controls are disabled.';
       }
     }, 2500);
@@ -825,7 +908,11 @@ async function connectBike() {
       buffer += value;
       let index;
       while ((index = buffer.search(/\r?\n/)) >= 0) {
-        handleBikeLine(buffer.slice(0, index).trim());
+        const bikeLine = buffer.slice(0, index).trim();
+        handleBikeLine(bikeLine);
+        // The Finishline bike firmware sends its radar targets on this same connection,
+        // so feed them to the radar screen too (unless a separate radar port is open)
+        if (!port) handleLine(bikeLine);
         buffer = buffer.slice(buffer[index] === '\r' ? index + 2 : index + 1);
       }
     }
@@ -840,6 +927,11 @@ async function connectBike() {
 }
 
 async function disconnectBike() {
+  if (bikeBleDevice) {
+    if (bikeBleDevice.gatt.connected) bikeBleDevice.gatt.disconnect();  // fires bikeCleanup()
+    else bikeCleanup();
+    return;
+  }
   const activePort = bikePort;
   const activePipePromise = bikePipePromise;
   try {
@@ -861,10 +953,14 @@ function bikeCleanup() {
   bikeStatusTimer = null;
   bikePort = null;
   bikeReader = null;
+  bikeBle = null;
+  bikeBleDevice = null;
+  bikeBleBuffer = '';
   bikeLightsReady = false;
   $('bikeConnect').textContent = 'Connect bike controller';
   $('bikeSummary').textContent = 'Not connected. Connect the Waveshare bike controller for its speaker and lights.';
   updateBikeControls();
+  if (!port) updateConnection(false, demoTimer ? 'Radar demo active' : 'Radar disconnected');
 }
 
 async function startDemo() {
@@ -1014,7 +1110,7 @@ function switchView(name) {
 
 $('connectButton').addEventListener('click', () => port ? disconnect() : connect());
 $('settingsConnect').addEventListener('click', () => port ? disconnect() : connect());
-$('bikeConnect').addEventListener('click', () => bikePort ? disconnectBike() : connectBike());
+$('bikeConnect').addEventListener('click', () => bikeConnected() ? disconnectBike() : connectBike());
 $('demoButton').addEventListener('click', startDemo);
 $('settingsDemo').addEventListener('click', startDemo);
 $('modeButton').addEventListener('click', () => setRiderMode(!document.body.classList.contains('rider-mode')));

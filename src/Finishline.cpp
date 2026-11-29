@@ -14,12 +14,15 @@
 //   - Radar: warns with a beep-beep-beep when a vehicle comes up from behind
 //     (faster beeps the closer it gets)
 //   - Idle: parked for 30 seconds -> every ring shows a moving rainbow
+//   - App: the Velo Radar app can switch the headlight and tail lights, play the radar
+//     warning, and see the radar targets (all of that lives in app_link.cpp)
 //
 // IMPORTANT: keep the bike still for the first second after power-up. The program
 // measures which way is "down" during that second.
 
 #include <Adafruit_NeoPixel.h>
 #include <Wire.h>
+#include "app_link.h"   // talks to the Velo Radar app (headlight / tail light switches, alerts)
 
 // ---------- Pins ----------
 #define LEFT_BUTTON_PIN   41   // left button  (swapped with the right one so each button
@@ -100,6 +103,7 @@ Adafruit_NeoPixel rearRightB(LEDS_PER_RING, 6, NEO_GRB + NEO_KHZ800);       // t
 uint32_t AMBER     = Adafruit_NeoPixel::Color(255, 80, 0);  // turn signal color
 uint32_t TAIL_RED  = Adafruit_NeoPixel::Color(40, 0, 0);    // rear light while riding (dim)
 uint32_t BRAKE_RED = Adafruit_NeoPixel::Color(255, 0, 0);   // rear light when braking / stopped (full bright)
+uint32_t HEADLIGHT = Adafruit_NeoPixel::Color(255, 255, 255); // front rings when the app turns the headlight on
 uint32_t OFF       = 0;                                     // LEDs off
 
 // ---------- Which turn signal is on ----------
@@ -196,7 +200,7 @@ uint32_t rearColor() {
     return BRAKE_RED;  // then stay solid bright red
   }
   if (brakeState == BRAKE_STOPPED) return BRAKE_RED;  // stopped: steady bright red
-  return TAIL_RED;                                    // riding: dim red
+  return appRearLightsOn ? TAIL_RED : OFF;           // riding: dim red (or off, if the app turned it off)
 }
 
 // Set the lights on one side of the bike (one front ring + two rear rings)
@@ -209,7 +213,7 @@ void showSide(Adafruit_NeoPixel &front, Adafruit_NeoPixel &rearA, Adafruit_NeoPi
     lightRing(rearA, color);
     lightRing(rearB, color);
   } else {
-    lightRing(front, OFF);
+    lightRing(front, appFrontLightsOn ? HEADLIGHT : OFF);  // headlight if the app turned it on
     lightRing(rearA, lastRearColor);
     lightRing(rearB, lastRearColor);
   }
@@ -289,11 +293,12 @@ void updateClick() {
   }
 }
 
-bool radarBeepOn();  // defined in the radar section below
+bool radarBeepOn();     // defined in the radar section below
+bool appAlertBeepOn();  // defined in the radar section below
 
 // Turn the speaker on if any of the three sounds wants it on
 void updateSpeaker() {
-  bool soundOn = hornOn || radarBeepOn() || clicking;
+  bool soundOn = hornOn || radarBeepOn() || appAlertBeepOn() || clicking;
   digitalWrite(SPEAKER_PIN, soundOn ? HIGH : LOW);
 }
 
@@ -577,6 +582,27 @@ bool radarBeepOn() {
   return (t / ALERT_BEEP_MS) % 2 == 0;           // beep, gap, beep, gap, beep, gap
 }
 
+// ---------- Alert asked for by the app ("BIKE ALERT") ----------
+bool appAlertActive = false;           // is the app's alert playing?
+unsigned long appAlertStartTime = 0;   // when it started
+
+// The app asked for an alert: play one round of beep-beep-beep
+void startAppAlert() {
+  appAlertActive = true;
+  appAlertStartTime = millis();
+}
+
+// Should the app's alert beep be sounding right now?
+bool appAlertBeepOn() {
+  if (!appAlertActive) return false;
+  unsigned long t = millis() - appAlertStartTime;
+  if (t >= 6 * ALERT_BEEP_MS) {                  // one round done
+    appAlertActive = false;
+    return false;
+  }
+  return (t / ALERT_BEEP_MS) % 2 == 0;           // beep, gap, beep, gap, beep, gap
+}
+
 // Start listening to the radar
 void setupRadar() {
   Serial2.begin(RADAR_BAUD, SERIAL_8N1, RADAR_RX_PIN, RADAR_TX_PIN);
@@ -584,6 +610,7 @@ void setupRadar() {
 
 // A full frame arrived: look for vehicles coming closer
 void handleRadarFrame() {
+  appLinkRadarFrame(radarData, radarLength); // show this frame on the app's radar screen
   if (radarLength < 2) return;              // empty frame = nothing seen
   int targets = radarData[0];
 
@@ -680,6 +707,7 @@ void updateLora() {
     if (c == '\n' || c == '\r') {
       if (loraMessage.length() > 0) {
         Serial.println("Traffic device: " + loraMessage);
+        Serial1.println("BIKE got: " + loraMessage);  // answer, so the traffic device knows we heard it
         loraMessage = "";
         lastLoraTime = millis();
       }
@@ -729,6 +757,9 @@ void setup() {
   // LoRa: start listening for the traffic device
   setupLora();
 
+  // App: start Bluetooth so the Velo Radar app can connect
+  appLinkBegin();
+
   // Radar: start watching for vehicles behind
   setupRadar();
 
@@ -754,6 +785,7 @@ void loop() {
   updateRadar();   // watch for vehicles behind
   updateSpeaker(); // play whichever sound is needed (horn, radar warning, or blinker tick)
   updateIdle();    // rainbow when parked
+  appLinkUpdate(); // listen for commands from the Velo Radar app
 
   // Send the colors again now and then, in case a ring missed them
   if (millis() - lastRefresh >= REFRESH_MS) {
