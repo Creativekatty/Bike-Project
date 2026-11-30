@@ -168,17 +168,6 @@
   .setting-card h3 { margin: 0 0 8px; font-size: 13px; }
   .setting-card p { margin: 0 0 12px; color: var(--muted); font-size: 11px; }
   .setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  /* Radar test recorder */
-  .test-form { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 12px; }
-  .test-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 11px; }
-  .test-form input { width: 9em; padding: 8px 10px; color: var(--text); background: var(--panel-raised); border: 1px solid var(--line); border-radius: 8px; font: inherit; }
-  .test-live { margin: 12px 0 4px; font-size: 12px; }
-  .test-table-wrap { overflow-x: auto; }
-  .test-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 11px; }
-  .test-table th, .test-table td { padding: 6px 8px; border: 1px solid var(--line); text-align: center; white-space: nowrap; }
-  .test-table th { background: var(--panel-raised); }
-  .test-table td.hit { color: var(--lime); font-weight: 700; }
-  .test-table td.miss { color: #6b7576; }
   .setting-actions button { font-size: 11px; padding: 8px 10px; }
   .setting-actions select { color: var(--text); background: var(--panel-raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
   .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid #2b3333; font-size: 11px; }
@@ -356,26 +345,6 @@
     </article>
   </section>
 
-  <section class="secondary-view" id="testView">
-    <article class="card">
-      <h2>Radar test recorder</h2>
-      <p class="intro">Bike stays still, the car drives toward it. Every radar reading is saved. The table shows if the car was seen at each distance mark and its speed there (mph). Results stay on this phone until you clear them.</p>
-      <div class="test-form">
-        <label>Location<input id="testLocation" type="text" value="Stedman St" maxlength="40"></label>
-        <label>Trial #<input id="testTrial" type="number" value="1" min="1" max="99"></label>
-        <label>Car speed (mph)<input id="testSpeed" type="number" value="35" min="0" max="99"></label>
-      </div>
-      <div class="setting-actions">
-        <button class="primary" id="testStart">Start trial</button>
-        <button id="testCopy">Copy CSV</button>
-        <button id="testDownload">Download CSV</button>
-        <button class="danger" id="testClear">Clear all trials</button>
-      </div>
-      <p class="test-live muted" id="testLive">Not recording. Connect the bike (or try the demo), then press Start trial.</p>
-      <div class="test-table-wrap"><table class="test-table" id="testTable"></table></div>
-    </article>
-  </section>
-
   <section class="secondary-view" id="connectView">
     <article class="card">
       <h2>Your connections</h2><p class="intro">Ready for the road. Connect your ride devices and choose how alerts work.</p>
@@ -428,7 +397,6 @@
   <nav class="nav" aria-label="Main navigation">
     <button aria-current="page" data-view="ride">Ride</button>
     <button data-view="history">History</button>
-    <button data-view="test">Test</button>
     <button data-view="connect">Connect</button>
   </nav>
 </div>
@@ -554,7 +522,6 @@ function setRiderMode(enabled) {
 }
 
 function updateTracks(targets) {
-  recordTestFrame(targets);  // radar test recorder (does nothing unless a trial is running)
   const now = performance.now();
   const live = tracks.filter(t => !t.gone);
   const used = new Set();
@@ -1145,7 +1112,6 @@ function changeTrack(direction) {
 function switchView(name) {
   $('rideView').style.display = name === 'ride' ? '' : 'none';
   $('historyView').classList.toggle('active', name === 'history');
-  $('testView').classList.toggle('active', name === 'test');
   $('connectView').classList.toggle('active', name === 'connect');
   document.querySelectorAll('.nav button').forEach(button => {
     if (button.dataset.view === name) button.setAttribute('aria-current', 'page');
@@ -1249,161 +1215,6 @@ setInterval(() => {
 setInterval(renderPanel, 500);
 renderPanel();
 updateRideLabel();
-
-// ---------- Radar test recorder (Test tab) ----------
-// Records every radar reading during a "trial" (bike still, car driving toward it), then
-// checks whether the car was seen at each distance mark from the test sheet.
-// Trials are saved on this phone and can be copied / downloaded as CSV for Excel.
-const TEST_MARKS_M = [0, 30, 60, 90, 120, 150];  // distance marks from the test sheet
-const TEST_MARK_BAND_M = 10;                      // a reading within 10 m of a mark counts for it (5 m for the 0 mark)
-const TEST_STORAGE_KEY = 'veloRadarTestTrials';
-let testTrials = loadTestTrials();
-let activeTrial = null;                           // the trial being recorded right now
-let testLiveTimer = null;
-
-const kmhToMph = kmh => kmh * 0.621371;
-const metersToFeet = m => m * 3.28084;
-const escapeText = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
-function loadTestTrials() {
-  try { return JSON.parse(localStorage.getItem(TEST_STORAGE_KEY)) || []; } catch (error) { return []; }
-}
-
-function saveTestTrials() {
-  try { localStorage.setItem(TEST_STORAGE_KEY, JSON.stringify(testTrials)); }
-  catch (error) { showToast('Could not save the trial on this phone.'); }
-}
-
-// Called for every radar frame (from updateTracks): save each target while a trial runs
-function recordTestFrame(targets) {
-  if (!activeTrial) return;
-  const seconds = Math.round((Date.now() - activeTrial.startedAt) / 100) / 10;
-  for (const target of targets) {
-    activeTrial.readings.push({ t: seconds, dist: target.dist, speed: target.speed,
-                                approaching: target.approaching, angle: target.angle });
-  }
-}
-
-function startTrial() {
-  activeTrial = {
-    location: $('testLocation').value.trim() || 'Unknown',
-    trial: Number($('testTrial').value) || testTrials.length + 1,
-    setMph: Number($('testSpeed').value) || 0,
-    startedAt: Date.now(),
-    readings: [],
-  };
-  $('testStart').textContent = 'Stop trial';
-  testLiveTimer = setInterval(updateTestLive, 300);
-  updateTestLive();
-}
-
-function stopTrial() {
-  clearInterval(testLiveTimer);
-  activeTrial.seconds = Math.round((Date.now() - activeTrial.startedAt) / 100) / 10;
-  testTrials.push(activeTrial);
-  saveTestTrials();
-  showToast(`Trial ${activeTrial.trial} saved: ${activeTrial.readings.length} readings.`);
-  $('testTrial').value = activeTrial.trial + 1;   // ready for the next trial
-  activeTrial = null;
-  $('testStart').textContent = 'Start trial';
-  updateTestLive();
-  renderTestTable();
-}
-
-// The "● Recording…" line under the buttons
-function updateTestLive() {
-  if (!activeTrial) {
-    $('testLive').textContent = 'Not recording. Connect the bike (or try the demo), then press Start trial.';
-    return;
-  }
-  const seconds = ((Date.now() - activeTrial.startedAt) / 1000).toFixed(1);
-  const last = activeTrial.readings[activeTrial.readings.length - 1];
-  $('testLive').textContent = `● Recording trial ${activeTrial.trial} (${activeTrial.setMph} mph) · ${seconds} s · `
-    + `${activeTrial.readings.length} readings · `
-    + (last ? `last: ${last.dist} m, ${Math.round(kmhToMph(last.speed))} mph` : 'nothing detected yet');
-}
-
-// For one trial: the car's speed (mph) near each mark (null = not seen there),
-// plus the furthest and closest distances it was seen at while approaching
-function trialSummary(trial) {
-  const approaching = trial.readings.filter(r => r.approaching);
-  const marks = TEST_MARKS_M.map(mark => {
-    const band = mark === 0 ? 5 : TEST_MARK_BAND_M;
-    const near = approaching.filter(r => Math.abs(r.dist - mark) <= band);
-    if (!near.length) return null;
-    const best = near.reduce((a, b) => (Math.abs(b.dist - mark) < Math.abs(a.dist - mark) ? b : a));
-    return Math.round(kmhToMph(best.speed));
-  });
-  const firstSeen = approaching.length ? Math.max(...approaching.map(r => r.dist)) : null;
-  const closest = approaching.length ? Math.min(...approaching.map(r => r.dist)) : null;
-  return { marks, firstSeen, closest };
-}
-
-// The results table, laid out like the test sheet
-function renderTestTable() {
-  const columns = TEST_MARKS_M.length + 5;
-  let html = '<tr><th>Location</th><th>Trial</th><th>Car mph</th>'
-    + TEST_MARKS_M.map(m => `<th>${m} m<br><small>${Math.round(metersToFeet(m))} ft</small></th>`).join('')
-    + '<th>First seen</th><th>Closest</th></tr>';
-  if (!testTrials.length) {
-    html += `<tr><td colspan="${columns}" class="miss">No trials yet</td></tr>`;
-  }
-  for (const trial of testTrials) {
-    const summary = trialSummary(trial);
-    html += `<tr><td>${escapeText(trial.location)}</td><td>${trial.trial}</td><td>${trial.setMph}</td>`
-      + summary.marks.map(mph => (mph === null ? '<td class="miss">—</td>' : `<td class="hit">${mph} mph</td>`)).join('')
-      + `<td>${summary.firstSeen === null ? '—' : summary.firstSeen + ' m'}</td>`
-      + `<td>${summary.closest === null ? '—' : summary.closest + ' m'}</td></tr>`;
-  }
-  $('testTable').innerHTML = html;
-}
-
-// Every reading from every trial, one per line, for Excel
-function testCsv() {
-  const lines = ['location,trial,car_mph_set,time_s,distance_m,distance_ft,speed_kmh,speed_mph,direction,angle_deg'];
-  for (const trial of testTrials) {
-    const start = `"${trial.location.replace(/"/g, '""')}",${trial.trial},${trial.setMph}`;
-    if (!trial.readings.length) lines.push(`${start},,,,,,,`);
-    for (const r of trial.readings) {
-      lines.push(`${start},${r.t},${r.dist},${metersToFeet(r.dist).toFixed(1)},${r.speed},`
-        + `${kmhToMph(r.speed).toFixed(1)},${r.approaching ? 'approaching' : 'moving away'},${r.angle}`);
-    }
-  }
-  return lines.join('\n');
-}
-
-async function copyTestCsv() {
-  if (!testTrials.length) return showToast('No trials to copy yet.');
-  try {
-    await navigator.clipboard.writeText(testCsv());
-    showToast('CSV copied - paste it into Excel or a note.');
-  } catch (error) {
-    showToast('Copy did not work here - try Download CSV.');
-  }
-}
-
-function downloadTestCsv() {
-  if (!testTrials.length) return showToast('No trials to download yet.');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([testCsv()], { type: 'text/csv' }));
-  link.download = `radar-test-${new Date().toISOString().slice(0, 10)}.csv`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}
-
-function clearTestTrials() {
-  if (!testTrials.length) return;
-  if (!confirm('Delete all saved trials from this phone?')) return;
-  testTrials = [];
-  saveTestTrials();
-  renderTestTable();
-}
-
-$('testStart').addEventListener('click', () => (activeTrial ? stopTrial() : startTrial()));
-$('testCopy').addEventListener('click', copyTestCsv);
-$('testDownload').addEventListener('click', downloadTestCsv);
-$('testClear').addEventListener('click', clearTestTrials);
-renderTestTable();
 
 // ---------- Live street map (Leaflet + OpenStreetMap tiles, darkened with CSS) ----------
 // Starts on NC A&T's campus, then follows the phone's GPS. The map slides under the

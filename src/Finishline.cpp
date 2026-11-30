@@ -11,7 +11,8 @@
 //   - Crash: if the moving bike tips more than 45 degrees to either side, every light
 //     flashes amber fast (hazards) until the bike is upright again
 //   - LoRa: listens for messages from the traffic device and prints them
-//   - Radar: warns with a beep-beep-beep when a vehicle comes up from behind
+//   - Radar: warns with a beep-beep-beep when a vehicle comes up from behind (within 40 m,
+//     or anything within 8 m coming closer)
 //     (faster beeps the closer it gets)
 //   - Idle: parked for 30 seconds -> every ring shows a moving rainbow
 //   - App: the Velo Radar app can switch the headlight and tail lights, play the radar
@@ -76,9 +77,13 @@ float FORWARD_ARROW[3] = {0, 1, 0};
 
 // ---------- Radar settings ----------
 #define RADAR_BAUD        115200 // the radar's serial speed (factory setting)
-#define ALERT_RANGE_M     30    // warn about vehicles closer than this (meters)
-#define VEHICLE_MIN_KMH   10    // closing faster than this = vehicle (people walk ~5 km/h)
+#define ALERT_RANGE_M     40    // warn about vehicles coming closer within this (meters)
+#define VEHICLE_MIN_KMH   3     // closing faster than this counts (riding: a car behind closes
+                                //   only at the DIFFERENCE between its speed and yours)
+#define CLOSE_ALERT_M     8     // anything coming closer within 8 m (~26 ft) warns at ANY speed
 #define RADAR_MAX_RANGE_M 150   // furthest the radar reports (sent to the radar at start-up)
+#define RADAR_TRIGGERS    1     // frames in a row before the radar reports a target (1 = fastest)
+#define RADAR_SNR_LEVEL   3     // radar sensitivity: lower = picks up weaker echoes (more sensitive)
 #define RADAR_LOST_MS     1000  // no vehicle seen for this long = warning stops
 // Warning beeps get more and more urgent as the vehicle gets closer:
 #define ALERT_BEEP_MS     60    // each beep (and each gap) in the beep-beep-beep
@@ -165,6 +170,9 @@ int vehicleSpeed = 0;                 // closest vehicle's speed (km/h)
 unsigned long lastVehicleTime = 0;    // when a vehicle was last seen
 unsigned long alertStartTime = 0;     // when the warning beeps started
 unsigned long lastVehiclePrint = 0;   // when the vehicle info was last printed
+int lastClosest = -1;                 // closest target's distance in the previous frame (-1 = none)
+unsigned long lastClosestTime = 0;    // when that was
+unsigned long lastRadarPrint = 0;     // when the radar's closest target was last printed
 
 // ---------- LoRa memory ----------
 String loraMessage = "";              // the message being received, letter by letter
@@ -656,38 +664,77 @@ void setupRadar() {
   // Settings: max distance, direction (2 = both ways), min speed (1 km/h), hold time (2 s)
   const uint8_t enable[2] = {0x01, 0x00};
   const uint8_t detection[4] = {RADAR_MAX_RANGE_M, 2, 1, 2};
-  bool ok = radarCommand(0x00FF, enable, 2)        // open the radar's settings
-         && radarCommand(0x0002, detection, 4);   // set the detection range
+  // Sensitivity: frames needed before reporting a target, and how weak an echo may be
+  const uint8_t sensitivity[4] = {RADAR_TRIGGERS, RADAR_SNR_LEVEL, 0, 0};
+  bool opened = radarCommand(0x00FF, enable, 2);   // open the radar's settings
+  bool rangeOk = opened && radarCommand(0x0002, detection, 4);
+  bool sensitivityOk = opened && radarCommand(0x0003, sensitivity, 4);
   radarCommand(0x00FE, nullptr, 0);               // close the settings (always)
   while (Serial2.available()) Serial2.read();     // clear the replies
 
-  if (ok) Serial.printf("Radar range set to %d m\n", RADAR_MAX_RANGE_M);
+  if (rangeOk) Serial.printf("Radar range set to %d m\n", RADAR_MAX_RANGE_M);
   else Serial.println("Radar didn't accept the range setting (radar off, or not answering) - using its saved setting");
+  if (sensitivityOk) Serial.printf("Radar sensitivity set: trigger %d, SNR level %d\n", RADAR_TRIGGERS, RADAR_SNR_LEVEL);
+  else Serial.println("Radar didn't accept the sensitivity setting - using its saved setting");
 }
 
-// A full frame arrived: look for vehicles coming closer
+// A full frame arrived: decide if a vehicle is coming up behind.
+// Three ways to trigger the warning (any one is enough):
+//   1. something coming closer within CLOSE_ALERT_M (8 m) - at any speed
+//   2. something coming closer within ALERT_RANGE_M (40 m), faster than VEHICLE_MIN_KMH (3 km/h)
+//   3. the radar's own built-in "approaching" alarm, with a target within ALERT_RANGE_M
+// "Coming closer" = the radar's direction flag says so, OR the closest target's distance
+// shrank since the last frame. (We check both because the direction flag's meaning
+// comes from community code and was never confirmed.)
 void handleRadarFrame() {
   appLinkRadarFrame(radarData, radarLength); // show this frame on the app's radar screen
-  if (radarLength < 2) return;              // empty frame = nothing seen
+  unsigned long now = millis();
+  if (radarLength < 2) {                    // empty frame = nothing seen
+    lastClosest = -1;
+    return;
+  }
   int targets = radarData[0];
+  bool radarAlarm = radarData[1] != 0;      // the radar's own approach alarm
 
+  // Find the closest target, whichever way it's moving
   int closest = 999;
   int closestSpeed = 0;
+  bool closestFlag = false;                 // radar's direction flag for that target
   for (int i = 0; i < targets; i++) {
     int at = 2 + i * 5;                     // where this target's 5 bytes start
     if (at + 5 > radarLength) break;        // frame too short - stop
     int distance = radarData[at + 1];
-    bool comingCloser = radarData[at + 2] == 1;
-    int speed = radarData[at + 3];
-
-    // A vehicle = coming closer, fast enough, and within range
-    if (comingCloser && speed >= VEHICLE_MIN_KMH && distance <= ALERT_RANGE_M && distance < closest) {
+    if (distance < closest) {
       closest = distance;
-      closestSpeed = speed;
+      closestFlag = radarData[at + 2] == 1;
+      closestSpeed = radarData[at + 3];
     }
   }
+  if (closest == 999) {                     // no targets in this frame
+    lastClosest = -1;
+    return;
+  }
 
-  if (closest == 999) return;               // no vehicle in this frame
+  // Is it coming closer? Compare with the last frame (only if that was recent)
+  bool recent = lastClosest >= 0 && now - lastClosestTime < 1500;
+  bool shrinking = recent && closest < lastClosest;
+  bool growing = recent && closest > lastClosest;
+  bool comingCloser = shrinking || (closestFlag && !growing);
+  lastClosest = closest;
+  lastClosestTime = now;
+
+  // Print what the radar sees twice a second, to check on test rides (USB serial monitor)
+  if (now - lastRadarPrint >= 500) {
+    lastRadarPrint = now;
+    Serial.printf("Radar: closest %d m, %d km/h, flag %d, %s%s\n", closest, closestSpeed, closestFlag,
+                  shrinking ? "getting closer" : growing ? "getting further" : "steady",
+                  radarAlarm ? ", RADAR ALARM" : "");
+  }
+
+  bool warn = (comingCloser && closest <= CLOSE_ALERT_M)
+           || (comingCloser && closest <= ALERT_RANGE_M && closestSpeed >= VEHICLE_MIN_KMH)
+           || (radarAlarm && closest <= ALERT_RANGE_M);
+  if (!warn) return;
 
   vehicleDistance = closest;
   vehicleSpeed = closestSpeed;
