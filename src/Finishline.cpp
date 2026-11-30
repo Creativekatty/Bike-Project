@@ -78,10 +78,15 @@ float FORWARD_ARROW[3] = {0, 1, 0};
 #define RADAR_BAUD        115200 // the radar's serial speed (factory setting)
 #define ALERT_RANGE_M     30    // warn about vehicles closer than this (meters)
 #define VEHICLE_MIN_KMH   10    // closing faster than this = vehicle (people walk ~5 km/h)
-#define NEAR_M            10    // closer than this = fastest warning beeps
-#define MID_M             20    // closer than this = medium warning beeps
+#define RADAR_MAX_RANGE_M 150   // furthest the radar reports (sent to the radar at start-up)
 #define RADAR_LOST_MS     1000  // no vehicle seen for this long = warning stops
+// Warning beeps get more and more urgent as the vehicle gets closer:
 #define ALERT_BEEP_MS     60    // each beep (and each gap) in the beep-beep-beep
+#define PAUSE_PER_M       50    // pause between beep-beep-beeps: 50 ms per meter (30 m -> 1.25 s)
+#define NEAR_M            10    // closer than this = shorter, faster beeps
+#define NEAR_BEEP_MS      40    // beep length when near
+#define PANIC_M           5     // closer than this = non-stop frantic beeping
+#define PANIC_BEEP_MS     30    // beep length when frantic
 
 // ---------- LoRa settings ----------
 #define LORA_BAUD         9600  // the LoRa module's serial speed (factory setting)
@@ -567,19 +572,27 @@ void updateIdle() {
 // (This layout comes from community radar libraries, not the official manual.)
 
 // Should the radar warning beep be sounding right now?
+// The closer the vehicle, the more urgent it sounds:
+//   30 m:  beep-beep-beep .......... beep-beep-beep   (long pause)
+//   15 m:  beep-beep-beep .... beep-beep-beep          (pause keeps shrinking)
+//   10 m:  bip-bip-bip . bip-bip-bip                   (shorter, faster beeps)
+//    5 m:  bipbipbipbipbipbipbip                        (non-stop, frantic)
 bool radarBeepOn() {
   if (!vehicleAlert) return false;
+  unsigned long t = millis() - alertStartTime;
 
-  // Closer vehicle = shorter pause between the beep-beep-beeps
-  int pause = 1000;                              // far away
-  if (vehicleDistance <= MID_M) pause = 500;     // getting close
-  if (vehicleDistance <= NEAR_M) pause = 150;    // very close
+  // Very close: frantic non-stop beeping
+  if (vehicleDistance <= PANIC_M) {
+    return (t / PANIC_BEEP_MS) % 2 == 0;
+  }
 
-  // One round = 3 beeps with gaps, then the pause
-  unsigned long beeps = 6 * ALERT_BEEP_MS;
-  unsigned long t = (millis() - alertStartTime) % (beeps + pause);
-  if (t >= beeps) return false;                  // in the pause
-  return (t / ALERT_BEEP_MS) % 2 == 0;           // beep, gap, beep, gap, beep, gap
+  // Otherwise: beep-beep-beep, then a pause that shrinks as the vehicle gets closer
+  unsigned long beepMs = (vehicleDistance <= NEAR_M) ? NEAR_BEEP_MS : ALERT_BEEP_MS;
+  unsigned long pause = (vehicleDistance - PANIC_M) * PAUSE_PER_M;
+  unsigned long beeps = 6 * beepMs;              // beep, gap, beep, gap, beep, gap
+  unsigned long inRound = t % (beeps + pause);
+  if (inRound >= beeps) return false;            // in the pause
+  return (inRound / beepMs) % 2 == 0;
 }
 
 // ---------- Alert asked for by the app ("BIKE ALERT") ----------
@@ -603,9 +616,53 @@ bool appAlertBeepOn() {
   return (t / ALERT_BEEP_MS) % 2 == 0;           // beep, gap, beep, gap, beep, gap
 }
 
-// Start listening to the radar
+// Send one setting command to the radar and check it said OK.
+// Command frame: FD FC FB FA | length (2 bytes) | command (2 bytes) | value | 04 03 02 01
+// The radar answers with the same command + 0x0100 and status 0 when it's happy.
+bool radarCommand(uint16_t command, const uint8_t* value, int valueLength) {
+  uint16_t length = 2 + valueLength;
+  uint8_t start[4] = {0xFD, 0xFC, 0xFB, 0xFA};
+  uint8_t end[4] = {0x04, 0x03, 0x02, 0x01};
+  while (Serial2.available()) Serial2.read();     // clear old bytes
+  Serial2.write(start, 4);
+  Serial2.write(length & 0xFF);
+  Serial2.write(length >> 8);
+  Serial2.write(command & 0xFF);
+  Serial2.write(command >> 8);
+  if (valueLength > 0) Serial2.write(value, valueLength);
+  Serial2.write(end, 4);
+
+  // Collect the reply for a moment, then look for "start | length | command+0x0100 | status 0"
+  uint8_t reply[64];
+  int count = 0;
+  unsigned long startTime = millis();
+  while (millis() - startTime < 400 && count < (int)sizeof(reply)) {
+    if (Serial2.available()) reply[count++] = Serial2.read();
+  }
+  uint16_t expected = command | 0x0100;
+  for (int i = 0; i + 10 <= count; i++) {
+    if (memcmp(reply + i, start, 4) != 0) continue;
+    uint16_t answer = reply[i + 6] | (reply[i + 7] << 8);
+    uint16_t status = reply[i + 8] | (reply[i + 9] << 8);
+    if (answer == expected) return status == 0;
+  }
+  return false;                                    // no answer
+}
+
+// Start listening to the radar, and set how far it looks
 void setupRadar() {
   Serial2.begin(RADAR_BAUD, SERIAL_8N1, RADAR_RX_PIN, RADAR_TX_PIN);
+
+  // Settings: max distance, direction (2 = both ways), min speed (1 km/h), hold time (2 s)
+  const uint8_t enable[2] = {0x01, 0x00};
+  const uint8_t detection[4] = {RADAR_MAX_RANGE_M, 2, 1, 2};
+  bool ok = radarCommand(0x00FF, enable, 2)        // open the radar's settings
+         && radarCommand(0x0002, detection, 4);   // set the detection range
+  radarCommand(0x00FE, nullptr, 0);               // close the settings (always)
+  while (Serial2.available()) Serial2.read();     // clear the replies
+
+  if (ok) Serial.printf("Radar range set to %d m\n", RADAR_MAX_RANGE_M);
+  else Serial.println("Radar didn't accept the range setting (radar off, or not answering) - using its saved setting");
 }
 
 // A full frame arrived: look for vehicles coming closer
