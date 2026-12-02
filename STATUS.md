@@ -44,6 +44,7 @@
 | Press **right** | Front-right + rear-right blink amber, tick… tock |
 | Press the same button again | That signal turns off |
 | Hold **both** buttons | **Horn** 📣 |
+| **Tap both** buttons **3× quickly** | **White front lights** on / off 🔦 |
 | Riding | Rear = **dim red** tail lights |
 | **Slowing down** | Rear **strobes** bright red, then stays **solid bright red** 🛑 |
 | **Stopped** (1.5 s still) | Rear = **steady bright red** |

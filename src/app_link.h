@@ -26,6 +26,9 @@ void appLinkBegin();
 // Read commands from the app - call this every loop()
 void appLinkUpdate();
 
+// Tell the app how the light switches are set (e.g. after the buttons changed the headlight)
+void appLinkSendStatus();
+
 // Send one radar frame to the app - call this for every frame the radar sends
 void appLinkRadarFrame(const uint8_t* data, int length);
 

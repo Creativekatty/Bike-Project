@@ -111,6 +111,10 @@ void sendStatus() {
   appSend(line);
 }
 
+void appLinkSendStatus() {
+  sendStatus();
+}
+
 // Handle "BIKE FRONT 1" / "BIKE REAR 0" style commands.
 //   prefix = "BIKE FRONT " or "BIKE REAR ",  name = "FRONT" or "REAR",  light = the switch to set
 // Returns false if the command doesn't start with this prefix.

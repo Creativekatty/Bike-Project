@@ -4,6 +4,7 @@
 //   - Left button  : start / stop the LEFT turn signal (front-left + rear-left blink)
 //   - Right button : start / stop the RIGHT turn signal (front-right + rear-right blink)
 //   - Both buttons : horn (sounds for as long as you hold them)
+//   - Tap both buttons 3 times quickly: white front lights on / off
 //   - While a turn signal blinks, the speaker clicks along with it
 //   - Rear lights that aren't blinking are dim red (tail lights)...
 //   - ...flash fast and then stay bright red when the bike slows down (brake lights)...
@@ -44,6 +45,7 @@
 #define BLINK_MS          500  // turn signal: on for this long, then off for this long
 #define CLICK_MS          15   // how long each speaker click lasts
 #define BUTTON_CHECK_MS   20   // how often the buttons are read (also ignores button bounce)
+#define TRIPLE_TAP_MS     1500 // tap both buttons 3 times within this long = front lights on/off
 #define REFRESH_MS        1000 // how often the colors are sent again, in case a ring missed them
 
 // ---------- Brake light settings ----------
@@ -133,6 +135,8 @@ bool hornOn = false;                  // is the horn sounding?
 bool leftWasPressed = false;          // left button state last time we checked
 bool rightWasPressed = false;         // right button state last time we checked
 bool bothWerePressed = false;         // true after a horn press, until both buttons are let go
+int bothTapCount = 0;                 // how many times both buttons were tapped together (triple tap)
+unsigned long firstBothTapTime = 0;   // when the first of those taps happened
 unsigned long lastButtonCheck = 0;    // when the buttons were last read
 unsigned long lastRefresh = 0;        // when the colors were last sent again
 
@@ -345,6 +349,25 @@ void checkButtons() {
 
   // Any button press wakes the bike out of idle mode
   if (leftPressed || rightPressed) lastButtonTime = millis();
+
+  // Tap both buttons together 3 times quickly -> white front lights on / off
+  bool bothNow = leftPressed && rightPressed;
+  bool bothBefore = leftWasPressed && rightWasPressed;
+  if (bothNow && !bothBefore) {                       // both just went down together
+    unsigned long now = millis();
+    if (now - firstBothTapTime > TRIPLE_TAP_MS) {     // too long since the first tap: start counting again
+      bothTapCount = 0;
+      firstBothTapTime = now;
+    }
+    bothTapCount++;
+    if (bothTapCount == 3) {
+      bothTapCount = 0;
+      appFrontLightsOn = !appFrontLightsOn;
+      Serial.println(appFrontLightsOn ? "Front lights ON (white)" : "Front lights OFF");
+      updateLights();
+      appLinkSendStatus();                            // keep the app's headlight switch in step
+    }
+  }
 
   // Both buttons held -> horn on
   if (leftPressed && rightPressed) {
