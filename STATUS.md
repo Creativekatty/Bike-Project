@@ -107,8 +107,13 @@
 
 ## 🚗 Radar (HLK-LD2451)
 
-- Built into Finishline on **GPIO 21 / 1**; warns for anything **coming closer faster than 10 km/h within 30 m**
-- 🧠 It **can't tell a person from a car** — it guesses from speed (people walk ~5 km/h)
+- Built into Finishline on **GPIO 21 / 1**, looks up to **150 m** back. Three warning zones:
+  - 🧍 **0–3 m:** anything moving there → **non-stop frantic beeping** (person super close)
+  - ⚠️ **3–15 m:** anything **coming closer**, any speed → fast bip-bip-bip
+  - 🚗 **15–150 m:** anything coming closer at **3 km/h+** → gentle single beeps far away, triple beeps under 40 m
+- 🔧 If cars driving **away** make it beep, change `RADAR_APPROACH_FLAG` to `0`
+- 🔌 Prints `Radar: NO DATA` if the radar isn't sending — check power + TX/RX wires
+- 🧠 It **can't tell a person from a car** — it only sees distance, speed, and direction
 - 🙈 It **can't see** a car that's **stopped behind you** or matching your speed (it only sees movement)
 - ❓ The target data layout comes from community libraries — **check the numbers make sense on the first real-car test**
 - [ ] Real-car test: walk/ride/drive toward the back of the bike → listen for beep-beep-beep, watch the app's map
