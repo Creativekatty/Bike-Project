@@ -99,6 +99,13 @@ float FORWARD_ARROW[3] = {0, 1, 0};
 #define PAUSE_PER_M       10    // pause after each di-di-DAAAH: 10 ms per meter (150 m -> 1.5 s)
 #define MIN_PAUSE_MS      80    // shortest pause (when it's right behind you)
 #define ALERT_BEEP_MS     60    // the app's "BIKE ALERT" beep-beep-beep
+// Backing up too close to something: BEEEEEEP beep beep, over and over
+#define BACKUP_CLOSE_M    2     // backing toward something this close (~6 ft) = too close
+#define BACKUP_MAX_KMH    6     // backing up = walking speed; anything faster is a car, not you
+#define BACKUP_LONG_MS    500   // the long BEEEEEEP
+#define BACKUP_SHORT_MS   100   // each short beep
+#define BACKUP_GAP_MS     120   // silence between the beeps
+#define BACKUP_PAUSE_MS   350   // silence before the pattern starts again
 
 // ---------- LoRa settings ----------
 #define LORA_BAUD         9600  // the LoRa module's serial speed (factory setting)
@@ -182,6 +189,7 @@ unsigned long lastVehiclePrint = 0;   // when the vehicle info was last printed
 unsigned long lastRadarPrint = 0;     // when the radar's closest target was last printed
 unsigned long lastRadarFrame = 0;     // when the radar last sent anything (to spot a wiring problem)
 bool radarSilentWarned = false;       // already printed the "radar not sending" warning?
+bool backupTooClose = false;          // backing up too close to something? (BEEEEEEP beep beep)
 
 // ---------- LoRa memory ----------
 String loraMessage = "";              // the message being received, letter by letter
@@ -616,6 +624,18 @@ bool radarBeepOn() {
   if (!vehicleAlert) return false;
   unsigned long t = millis() - alertStartTime;
 
+  // Backing up too close: BEEEEEEP beep beep
+  if (backupTooClose) {
+    long inRound = (long)(t % (BACKUP_LONG_MS + 2 * (BACKUP_GAP_MS + BACKUP_SHORT_MS) + BACKUP_PAUSE_MS));
+    if (inRound < BACKUP_LONG_MS) return true;               // BEEEEEEP
+    inRound -= BACKUP_LONG_MS + BACKUP_GAP_MS;
+    if (inRound < 0) return false;                           // gap
+    if (inRound < BACKUP_SHORT_MS) return true;              // beep
+    inRound -= BACKUP_SHORT_MS + BACKUP_GAP_MS;
+    if (inRound < 0) return false;                           // gap
+    return inRound < BACKUP_SHORT_MS;                        // beep, then the pause
+  }
+
   unsigned long pause = (unsigned long)vehicleDistance * PAUSE_PER_M;
   if (pause < MIN_PAUSE_MS) pause = MIN_PAUSE_MS;
   unsigned long pattern = DIT_MS + GAP_MS + DIT_MS + GAP_MS + DAH_MS;
@@ -764,7 +784,16 @@ void handleRadarFrame() {
 
   if (closest == 999) return;               // nothing that counts
 
-  // Keep the di-di-DAAAH going (updateRadar stops it once it's gone)
+  // Backing up too close? Bike moving, something coming closer slowly, very close
+  bool tooClose = !bikeStill && closestFlag == RADAR_APPROACH_FLAG
+               && closest <= BACKUP_CLOSE_M && closestSpeed <= BACKUP_MAX_KMH;
+  if (tooClose != backupTooClose) {
+    backupTooClose = tooClose;
+    alertStartTime = now;                   // start the new pattern from the beginning
+    Serial.println(tooClose ? "RADAR: backing up TOO CLOSE -> BEEEEEEP beep beep" : "RADAR: not too close anymore");
+  }
+
+  // Keep the beeping going (updateRadar stops it once it's gone)
   vehicleDistance = closest;
   vehicleSpeed = closestSpeed;
   lastVehicleTime = now;
@@ -819,6 +848,7 @@ void updateRadar() {
   // Radar hasn't seen anything for a moment -> it's gone, stop beeping
   if (vehicleAlert && now - lastVehicleTime > RADAR_LOST_MS) {
     vehicleAlert = false;
+    backupTooClose = false;
     Serial.println("RADAR: nothing there anymore -> beeping stopped");
   }
 }
