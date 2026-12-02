@@ -77,8 +77,9 @@ float FORWARD_ARROW[3] = {0, 1, 0};
 #define IDLE_GLOW         120   // rainbow brightness, 0-255
 
 // ---------- Radar settings ----------
-// Whenever the radar sees ANYTHING (a person, a car, a bike...) within RADAR_MAX_RANGE_M,
-// the speaker plays the radar's own pattern, over and over:
+// Bike standing still: anything moving behind it (a person, a car...) beeps.
+// Bike moving (or backing up): only things COMING CLOSER beep - so riding past parked
+// cars and poles stays quiet. The speaker plays the radar's own pattern, over and over:
 //     di-di-DAAAH ... di-di-DAAAH ... di-di-DAAAH
 // until the radar stops seeing it. The closer it is, the shorter the pause between rounds.
 #define RADAR_BAUD        115200 // the radar's serial speed (factory setting)
@@ -87,7 +88,9 @@ float FORWARD_ARROW[3] = {0, 1, 0};
 #define RADAR_HOLD_S      1     // radar keeps reporting a target this many seconds after it stops seeing it
 #define RADAR_TRIGGERS    1     // frames in a row before the radar reports a target (1 = fastest)
 #define RADAR_SNR_LEVEL   3     // radar sensitivity: lower = picks up weaker echoes (3 = most sensitive)
-#define RADAR_LOST_MS     600   // nothing seen for this long = it's gone -> beeping stops
+#define RADAR_APPROACH_FLAG 1   // the radar's direction byte meaning "coming closer". If riding past
+                                //   parked cars STILL beeps (and cars catching up don't), change to 0
+#define RADAR_LOST_MS     600  // nothing seen for this long = it's gone -> beeping stops
 #define RADAR_SILENT_MS   3000  // no data from the radar for this long = print a wiring warning
 // The radar's beep pattern: di-di-DAAAH (short, short, long), then a pause
 #define DIT_MS            60    // each short beep
@@ -707,8 +710,14 @@ void setupRadar() {
   else Serial.println("Radar didn't accept the sensitivity setting - using its saved setting");
 }
 
-// A full frame arrived: if the radar sees ANYTHING, beep. The beeping follows the
-// closest target and stops RADAR_LOST_MS after the radar stops seeing everything.
+// A full frame arrived: decide whether to beep.
+// The radar only sees things that move RELATIVE TO THE BIKE, so:
+//   - Bike standing still: everything it sees really is moving (a person, a car)
+//       -> beep for ALL of them
+//   - Bike moving: parked cars, poles, walls behind you look like they're moving AWAY
+//       -> beep only for things COMING CLOSER (a car catching up, or - when you back
+//          the bike up - whatever you're backing into: a free backing-up sensor)
+// The beeping follows the closest such target and stops RADAR_LOST_MS after it's gone.
 void handleRadarFrame() {
   appLinkRadarFrame(radarData, radarLength); // show this frame on the app's radar screen
   unsigned long now = millis();
@@ -718,7 +727,10 @@ void handleRadarFrame() {
   int targets = radarData[0];
   bool radarAlarm = radarData[1] != 0;      // the radar's own "something approaching" alarm
 
-  // Find the closest target - person or vehicle, any direction, any speed
+  // Is the bike standing still? (the IMU hasn't felt any shaking for STOPPED_MS)
+  bool bikeStill = imuReady && now - stillSince >= STOPPED_MS;
+
+  // Find the closest target that counts
   int closest = 999;
   int closestSpeed = 0;
   int closestFlag = 0;                      // radar's direction byte for that target
@@ -726,30 +738,40 @@ void handleRadarFrame() {
     int at = 2 + i * 5;                     // where this target's 5 bytes start
     if (at + 5 > radarLength) break;        // frame too short - stop
     int distance = radarData[at + 1];
-    if (distance < closest) {
+    int flag = radarData[at + 2];
+    int speed = radarData[at + 3];
+    bool comingCloser = (flag == RADAR_APPROACH_FLAG);
+    bool counts = bikeStill || comingCloser;
+    if (counts && distance <= RADAR_MAX_RANGE_M && distance < closest) {
       closest = distance;
-      closestFlag = radarData[at + 2];
-      closestSpeed = radarData[at + 3];
+      closestFlag = flag;
+      closestSpeed = speed;
     }
   }
-  if (closest == 999) return;               // no targets in this frame
-  if (closest > RADAR_MAX_RANGE_M) return;  // too far away to count
 
-  // Something is there -> keep the di-di-DAAAH going (updateRadar stops it once it's gone)
+  // Print what the radar sees twice a second, to check on test rides (USB serial monitor)
+  if (now - lastRadarPrint >= 500 && targets > 0) {
+    lastRadarPrint = now;
+    if (closest == 999) {
+      Serial.printf("Radar: %d target(s), all moving away - bike moving, so ignored\n", targets);
+    } else {
+      Serial.printf("Radar: closest %d m, %d km/h, direction %d (%s), bike %s%s\n",
+                    closest, closestSpeed, closestFlag,
+                    closestFlag == RADAR_APPROACH_FLAG ? "coming closer" : "moving away",
+                    bikeStill ? "still" : "moving", radarAlarm ? ", RADAR ALARM" : "");
+    }
+  }
+
+  if (closest == 999) return;               // nothing that counts
+
+  // Keep the di-di-DAAAH going (updateRadar stops it once it's gone)
   vehicleDistance = closest;
   vehicleSpeed = closestSpeed;
   lastVehicleTime = now;
   if (!vehicleAlert) {
     vehicleAlert = true;
     alertStartTime = now;
-    Serial.printf("RADAR: something detected %d m behind, %d km/h -> beeping\n", closest, closestSpeed);
-  }
-
-  // Print what the radar sees twice a second, to check on test rides (USB serial monitor)
-  if (now - lastRadarPrint >= 500) {
-    lastRadarPrint = now;
-    Serial.printf("Radar: %d target(s), closest %d m, %d km/h, direction %d%s\n",
-                  targets, closest, closestSpeed, closestFlag, radarAlarm ? ", RADAR ALARM" : "");
+    Serial.printf("RADAR: %d m behind, %d km/h -> beeping\n", closest, closestSpeed);
   }
 }
 

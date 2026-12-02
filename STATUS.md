@@ -108,7 +108,11 @@
 
 ## 🚗 Radar (HLK-LD2451)
 
-- Built into Finishline on **GPIO 21 / 1**, looks up to **150 m** back. **Sees anything → speaker plays di-di-DAAAH over and over until it's gone** (shorter pause when closer)
+- Built into Finishline on **GPIO 21 / 1**, looks up to **150 m** back. Plays **di-di-DAAAH** until it's gone (shorter pause when closer)
+  - 🛑 **Bike still:** beeps for **anything moving** behind it (people, cars)
+  - 🚴 **Bike moving:** beeps only for things **coming closer** — parked cars / poles stay quiet
+  - 🔙 **Backing up:** beeps as you back toward something (backing-up sensor)
+  - 🔧 If riding past parked cars still beeps, change `RADAR_APPROACH_FLAG` to `0`
 - 🔌 Prints `Radar: NO DATA` if the radar isn't sending — check power + TX/RX wires
 - 🧠 It **can't tell a person from a car** — it only sees distance, speed, and direction
 - 🙈 It **can't see** a car that's **stopped behind you** or matching your speed (it only sees movement)
