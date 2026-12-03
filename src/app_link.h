@@ -26,6 +26,11 @@ void appLinkBegin();
 // Read commands from the app - call this every loop()
 void appLinkUpdate();
 
+// Send one line of text to the app (USB + Bluetooth), e.g. a traffic message from LoRa:
+//   "TRAFFIC GREEN LIGHT 8s", "TRAFFIC YELLOW LIGHT 3s", "TRAFFIC RED LIGHT 12s",
+//   "TRAFFIC CAR TURNING LEFT"
+void appSend(const char* line);
+
 // Tell the app how the light switches are set (e.g. after the buttons changed the headlight)
 void appLinkSendStatus();
 

@@ -869,7 +869,7 @@ void updateLora() {
     char c = Serial1.read();
     if (c == '\n' || c == '\r') {
       if (loraMessage.length() > 0) {
-        Serial.println("Traffic device: " + loraMessage);
+        appSend(loraMessage.c_str());                 // pass it to the app (also prints it on USB)
         Serial1.println("BIKE got: " + loraMessage);  // answer, so the traffic device knows we heard it
         loraMessage = "";
         lastLoraTime = millis();
